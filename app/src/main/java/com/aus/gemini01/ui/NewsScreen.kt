@@ -43,6 +43,7 @@ import com.aus.gemini01.ui.components.ErrorStateView
 import com.aus.gemini01.ui.components.PulseIndicator
 import com.aus.gemini01.ui.components.ShimmerList
 import com.aus.gemini01.ui.theme.Dimens
+import kotlinx.coroutines.flow.StateFlow
 import java.time.Duration
 import java.time.Instant
 
@@ -104,27 +105,11 @@ fun NewsListContent(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                TextField(
-                    value = searchQuery,
-                    onValueChange = { viewModel.searchNews(it) },
-                    modifier = Modifier.weight(1f),
-                    placeholder = {
-                        Text(
-                            "Search global headlines...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                        )
-                    },
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                    ),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() })
+                SearchTextField(
+                    query = viewModel.searchQuery,
+                    onQueryChange = { viewModel.searchNews(it) },
+                    onSearch = { focusManager.clearFocus() },
+                    modifier = Modifier.weight(1f)
                 )
 
                 val permissionLauncher = rememberLauncherForActivityResult(
@@ -941,4 +926,46 @@ private fun SmartThemesRetryCard(onRetry: () -> Unit) {
             }
         }
     }
+}
+
+/**
+ * Keeps its own copy of the text. [query] reaches the screen a moment after each key press,
+ * and drawing the field from it directly loses letters when the next key arrives first.
+ */
+@Composable
+internal fun SearchTextField(
+    query: StateFlow<String>,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var text by remember { mutableStateOf(query.value) }
+    // Follows changes made elsewhere: voice search, the clear button, picking a category.
+    LaunchedEffect(query) { query.collect { text = it } }
+
+    TextField(
+        value = text,
+        onValueChange = {
+            text = it
+            onQueryChange(it)
+        },
+        modifier = modifier,
+        placeholder = {
+            Text(
+                "Search global headlines...",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+            )
+        },
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+            disabledContainerColor = Color.Transparent,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+        ),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSearch() })
+    )
 }
