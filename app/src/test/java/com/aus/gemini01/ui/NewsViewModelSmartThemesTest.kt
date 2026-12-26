@@ -32,6 +32,7 @@ private const val GROUPED_REPLY = "Economy: 0, 2\nSpace: 1"
 /** Returns three headlines named after the requested category. */
 private class CategoryNewsApiService : NewsApiService {
     val categories = CopyOnWriteArrayList<String?>()
+    val searches = CopyOnWriteArrayList<String>()
     /** When set, headline requests suspend until it completes. */
     @Volatile var gate: CompletableDeferred<Unit>? = null
 
@@ -54,7 +55,10 @@ private class CategoryNewsApiService : NewsApiService {
         page: Int,
         pageSize: Int,
         apiKey: String?
-    ): NewsResponse = NewsResponse(articles = emptyList())
+    ): NewsResponse {
+        searches += query
+        throw java.io.IOException("offline")
+    }
 }
 
 @RunWith(AndroidJUnit4::class)
@@ -163,6 +167,19 @@ class NewsViewModelSmartThemesTest {
         viewModel.cancelAnalysis()
 
         assertFalse(viewModel.canRetrySmartThemes.value)
+    }
+
+    @Test
+    fun `retrying a failed search repeats that search`() {
+        val viewModel = viewModelWithFeed()
+        viewModel.searchNews("ukraine")
+        awaitCondition { viewModel.uiState.value is NewsUiState.Error }
+
+        viewModel.retryFeed()
+
+        awaitCondition { service.searches.size == 2 }
+        assertEquals(listOf("ukraine", "ukraine"), service.searches.toList())
+        assertEquals("ukraine", viewModel.searchQuery.value)
     }
 
     private fun assertRetryGroupsHeadlines(

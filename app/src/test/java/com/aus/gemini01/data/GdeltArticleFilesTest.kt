@@ -4,12 +4,12 @@ import com.aus.gemini01.data.local.AppDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -54,7 +54,7 @@ private class FakeFiles(private val content: MutableMap<String, ByteArray> = mut
     }
 }
 
-private class FakeDocApi(var answer: () -> GdeltResponse) : GdeltNewsApiService {
+private class FakeDocApi(var answer: suspend () -> GdeltResponse) : GdeltNewsApiService {
     var calls = 0
     override suspend fun articles(
         query: String,
@@ -94,11 +94,11 @@ class GdeltArticleFilesTest {
     }
 
     @Test
-    fun `only English stories from US outlets are kept`() {
+    fun `only English news stories are kept, and US outlets are recognised`() {
         val story = "Senate passes the annual budget bill"
-        assertNotNull(parseArticleFileRow(row(story)))
-        assertNotNull(parseArticleFileRow(row(story, domain = "www.apnews.com")))
-        assertNull(parseArticleFileRow(row(story, domain = "notapnews.com")))
+        assertTrue(parseArticleFileRow(row(story))!!.isUsOutlet)
+        assertTrue(parseArticleFileRow(row(story, domain = "www.apnews.com"))!!.isUsOutlet)
+        assertFalse(parseArticleFileRow(row(story, domain = "notapnews.com"))!!.isUsOutlet)
         assertNull(parseArticleFileRow(row(story, lang = "es")))
         assertNull(parseArticleFileRow(row("Jennifer Ludden")))
         assertNull(parseArticleFileRow(row("Tag: Chicago Weather and Forecast News")))
@@ -162,6 +162,7 @@ class GdeltArticleFilesTest {
         val first = repository.getTopHeadlines("general", page = 1)
         val second = repository.getTopHeadlines("general", page = 2)
 
+        assertFalse(first.isLimited)
         assertEquals(20, first.articles.size)
         assertEquals(5, second.articles.size)
         assertFalse(first.fromCache)
@@ -193,6 +194,7 @@ class GdeltArticleFilesTest {
             setOf("Markets rally after the latest report", "Retailers cheer a strong season"),
             result.articles.map { it.title }.toSet()
         )
+        assertTrue(result.isLimited)
         // A thin fallback must not replace a fuller saved feed.
         assertTrue(database.newsDao().getCachedArticles("business", "us").isEmpty())
     }
@@ -249,12 +251,122 @@ class GdeltArticleFilesTest {
         assertEquals(2, calls)
     }
 
-    private fun repository(doc: FakeDocApi, files: FakeFiles) = NewsRepository(
+    @Test
+    fun `top stories look further back only when an hour has too few`() = runBlocking {
+        val fifthFile = articleFileNames(NOW, 5).last()
+        val busy = FakeFiles().put(NEWEST, *(1..40).map { row("Story number $it about the news") }.toTypedArray())
+        repository(FakeDocApi { rateLimited() }, busy).getTopHeadlines("general")
+        assertFalse(fifthFile in busy.requested)
+
+        val quiet = FakeFiles()
+            .put(NEWEST, row("Newest story about the winter storm"))
+            .put(fifthFile, row("Older story about the city budget", date = "2026-12-26T01:00:00.000Z"))
+        val result = repository(FakeDocApi { rateLimited() }, quiet).getTopHeadlines("general")
+        assertEquals(2, result.articles.size)
+    }
+
+    @Test
+    fun `a refused search shows matches from the files and says so`() = runBlocking {
+        val files = FakeFiles().put(
+            NEWEST,
+            row("Leaders discuss the war in Ukraine", domain = "example.org"),
+            row("Markets steady as traders wait", desc = "Ukraine talks continue"),
+            row("Ukraine and allies agree new deal"),
+            row("Mayor opens the new city library")
+        )
+        val repository = repository(FakeDocApi { rateLimited() }, files)
+
+        val result = repository.searchNewsResult("ukraine")
+
+        assertEquals(
+            listOf(
+                "Ukraine and allies agree new deal",
+                "Leaders discuss the war in Ukraine",
+                "Markets steady as traders wait"
+            ),
+            result.articles.map { it.title }
+        )
+        assertTrue(result.isLimited)
+        assertTrue(repository.searchNewsResult("ukraine", page = 2).articles.isEmpty())
+    }
+
+    @Test
+    fun `a search without any match keeps the real error`() = runBlocking {
+        val files = FakeFiles().put(NEWEST, row("Mayor opens the new city library"))
+        try {
+            repository(FakeDocApi { rateLimited() }, files).searchNewsResult("electric cars")
+            fail("Expected the rate limit error")
+        } catch (e: HttpException) {
+            assertEquals(429, e.code())
+        }
+    }
+
+    @Test
+    fun `a slow search gives way to the files and is not repeated for a minute`() = runBlocking {
+        val doc = FakeDocApi { awaitCancellation() }
+        val files = FakeFiles().put(NEWEST, row("Ukraine and allies agree new deal"))
+        val repository = repository(doc, files, searchHeadStartMs = 50)
+
+        assertTrue(repository.searchNewsResult("ukraine").isLimited)
+        assertTrue(repository.searchNewsResult("allies").isLimited)
+
+        assertEquals(1, doc.calls)
+    }
+
+    @Test
+    fun `a working search is used as it is`() = runBlocking {
+        val files = FakeFiles().put(NEWEST, row("Ukraine and allies agree new deal"))
+
+        val result = repository(FakeDocApi { docAnswer("Story from the search API") }, files).searchNewsResult("ukraine")
+
+        assertEquals("Story from the search API", result.articles.single().title)
+        assertFalse(result.isLimited)
+        assertTrue(files.requested.isEmpty())
+    }
+
+    @Test
+    fun `For You matches any topic, loosely when nothing fits exactly`() = runBlocking {
+        val files = FakeFiles().put(
+            NEWEST,
+            row("New rocket reaches space after delay"),
+            row("Senate debates electric vehicle credits"),
+            row("Mayor opens the new city library")
+        )
+        val repository = repository(FakeDocApi { rateLimited() }, files)
+
+        fun titles(result: FeedResult) = result.articles.map { it.title }
+        assertEquals(
+            listOf("Senate debates electric vehicle credits"),
+            titles(repository.searchForYouResult("Quantum Computing, Electric Vehicles"))
+        )
+        assertEquals(
+            listOf("New rocket reaches space after delay"),
+            titles(repository.searchForYouResult("Space Exploration, Chess"))
+        )
+    }
+
+    @Test
+    fun `search matches whole words and simple plurals`() {
+        val rows = listOf("Rain said to ease by Monday", "AI chips face new export limits")
+            .mapNotNull { parseArticleFileRow(row(it)) }
+
+        fun titles(query: String) = rows.search(query, loose = false).map { it.title }
+        assertEquals(listOf("AI chips face new export limits"), titles("ai"))
+        assertEquals(listOf("AI chips face new export limits"), titles("the AI chip"))
+        assertTrue(titles("...").isEmpty())
+    }
+
+    private fun repository(
+        doc: FakeDocApi,
+        files: FakeFiles,
+        searchHeadStartMs: Long = 5_000
+    ) = NewsRepository(
         newsDao = database.newsDao(),
         proxyUrlProvider = { "" },
         gdeltApiService = doc,
         articleFiles = files.source,
-        gdeltThrottle = GdeltRequestThrottle()
+        gdeltThrottle = GdeltRequestThrottle(),
+        searchHeadStartMs = searchHeadStartMs
     )
 
     private fun docAnswer(title: String) = GdeltResponse(

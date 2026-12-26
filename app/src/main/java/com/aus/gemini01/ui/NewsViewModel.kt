@@ -153,6 +153,7 @@ class NewsViewModel(application: Application) : AndroidViewModel(application) {
     val searchQuery: StateFlow<String> = feedManager.searchQuery
     val isRefreshing: StateFlow<Boolean> = feedManager.isRefreshing
     val isServingCached: StateFlow<Boolean> = feedManager.isServingCached
+    val isLimitedResult: StateFlow<Boolean> = feedManager.isLimitedResult
     val cachedAt: StateFlow<Long?> = feedManager.cachedAt
     val pendingArticleUrl: StateFlow<String?> = feedManager.pendingArticleUrl
     val isLoadingMore: StateFlow<Boolean> = feedManager.isLoadingMore
@@ -323,7 +324,8 @@ class NewsViewModel(application: Application) : AndroidViewModel(application) {
                 feedManager.setSuccessArticles(
                     articles = result.articles,
                     fromCache = result.fromCache,
-                    cachedAt = result.cachedAt
+                    cachedAt = result.cachedAt,
+                    isLimited = result.isLimited
                 )
             } catch (e: TimeoutCancellationException) {
                 feedManager.setError(AiError.Timeout.friendlyMessage())
@@ -341,6 +343,12 @@ class NewsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadMore() {
         feedManager.loadMore(countryCode.value)
+    }
+
+    /** Repeats whatever is on screen: the current search, or the selected category. */
+    fun retryFeed() {
+        val query = searchQuery.value
+        if (query.isNotBlank()) feedManager.searchNews(query) else fetchNews()
     }
 
     fun searchNews(query: String) {

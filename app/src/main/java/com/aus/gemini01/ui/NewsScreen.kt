@@ -63,6 +63,7 @@ fun NewsListContent(
     val canRetrySmartThemes by viewModel.canRetrySmartThemes.collectAsState()
     val countryCode by viewModel.countryCode.collectAsState()
     val isServingCached by viewModel.isServingCached.collectAsState()
+    val isLimitedResult by viewModel.isLimitedResult.collectAsState()
     val cachedAt by viewModel.cachedAt.collectAsState()
     val isListening by viewModel.isListening.collectAsState()
     val bookmarks by viewModel.bookmarks.collectAsState()
@@ -245,7 +246,8 @@ fun NewsListContent(
             }
         }
 
-        if (isServingCached && selectedCategory !in setOf("bookmarks", "history")) {
+        val showsFeed = searchQuery.isNotBlank() || selectedCategory !in setOf("bookmarks", "history")
+        if ((isServingCached || isLimitedResult) && showsFeed) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -261,21 +263,25 @@ fun NewsListContent(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Icon(
-                            Icons.Default.CloudOff,
+                            if (isLimitedResult) Icons.Default.Schedule else Icons.Default.CloudOff,
                             contentDescription = null,
                             modifier = Modifier.size(Dimens.iconSizeS),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.width(Dimens.spaceM))
                         Text(
-                            "Showing saved results" +
-                                (cachedAt?.let { " • ${formatCacheAge(it)}" } ?: ""),
+                            if (isLimitedResult) {
+                                "News search is slow. Showing only the latest matches."
+                            } else {
+                                "Showing saved results" +
+                                    (cachedAt?.let { " • ${formatCacheAge(it)}" } ?: "")
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     TextButton(
-                        onClick = { viewModel.fetchNews() },
+                        onClick = { viewModel.retryFeed() },
                         contentPadding = PaddingValues(horizontal = Dimens.spaceS)
                     ) {
                         Text("Retry", style = MaterialTheme.typography.labelMedium)
@@ -304,7 +310,7 @@ fun NewsListContent(
                         is NewsUiState.Error -> {
                             ErrorStateView(
                                 message = state.message,
-                                onRetry = { viewModel.fetchNews() }
+                                onRetry = { viewModel.retryFeed() }
                             )
                         }
                         is NewsUiState.Success -> {

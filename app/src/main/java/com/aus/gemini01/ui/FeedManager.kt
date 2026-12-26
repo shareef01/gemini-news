@@ -38,6 +38,10 @@ class FeedManager(
     private val _isServingCached = MutableStateFlow(false)
     val isServingCached: StateFlow<Boolean> = _isServingCached.asStateFlow()
 
+    /** The news search did not answer, so only the latest matching stories are shown. */
+    private val _isLimitedResult = MutableStateFlow(false)
+    val isLimitedResult: StateFlow<Boolean> = _isLimitedResult.asStateFlow()
+
     private val _cachedAt = MutableStateFlow<Long?>(null)
     val cachedAt: StateFlow<Long?> = _cachedAt.asStateFlow()
 
@@ -115,6 +119,7 @@ class FeedManager(
                     val bookmarks = bookmarkedArticles.value
                     _uiState.value = NewsUiState.Success(bookmarks)
                     _isServingCached.value = false
+                    _isLimitedResult.value = false
                     _cachedAt.value = null
                     return@launch
                 }
@@ -123,6 +128,7 @@ class FeedManager(
                     val history = historyArticles.value
                     _uiState.value = NewsUiState.Success(history)
                     _isServingCached.value = false
+                    _isLimitedResult.value = false
                     _cachedAt.value = null
                     return@launch
                 }
@@ -132,6 +138,7 @@ class FeedManager(
                     isLastPage = searchResult.articles.size < PAGE_SIZE
                     _uiState.value = NewsUiState.Success(searchResult.articles)
                     _isServingCached.value = searchResult.fromCache
+                    _isLimitedResult.value = searchResult.isLimited
                     _cachedAt.value = searchResult.cachedAt
                     return@launch
                 }
@@ -139,6 +146,7 @@ class FeedManager(
                 val result = repository.getTopHeadlines(category, currentPage, countryCode)
                 isLastPage = result.articles.size < PAGE_SIZE
                 _isServingCached.value = result.fromCache
+                _isLimitedResult.value = result.isLimited
                 _cachedAt.value = result.cachedAt
                 _uiState.value = NewsUiState.Success(result.articles)
                 onLoaded(result.articles)
@@ -146,6 +154,7 @@ class FeedManager(
                 throw e
             } catch (e: Exception) {
                 _isServingCached.value = false
+                _isLimitedResult.value = false
                 _cachedAt.value = null
                 _uiState.value = NewsUiState.Error(newsFeedErrorMessage(e))
             } finally {
@@ -180,6 +189,7 @@ class FeedManager(
                 }
                 val newArticles = result.articles
                 _isServingCached.value = _isServingCached.value || result.fromCache
+                _isLimitedResult.value = _isLimitedResult.value || result.isLimited
                 if (result.cachedAt != null) _cachedAt.value = result.cachedAt
 
                 if (newArticles.isEmpty()) {
@@ -232,12 +242,14 @@ class FeedManager(
                 val result = repository.searchNewsResult(query, currentPage)
                 isLastPage = result.articles.size < PAGE_SIZE
                 _isServingCached.value = result.fromCache
+                _isLimitedResult.value = result.isLimited
                 _cachedAt.value = result.cachedAt
                 _uiState.value = NewsUiState.Success(result.articles)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _isServingCached.value = false
+                _isLimitedResult.value = false
                 _cachedAt.value = null
                 _uiState.value = NewsUiState.Error(newsFeedErrorMessage(e))
             } finally {
@@ -288,6 +300,7 @@ class FeedManager(
         scope.launch {
             repository.clearCache()
             _isServingCached.value = false
+            _isLimitedResult.value = false
             _cachedAt.value = null
         }
     }
@@ -301,16 +314,19 @@ class FeedManager(
     fun setSuccessArticles(
         articles: List<Article>,
         fromCache: Boolean = false,
-        cachedAt: Long? = null
+        cachedAt: Long? = null,
+        isLimited: Boolean = false
     ) {
         isLastPage = articles.size < PAGE_SIZE
         _uiState.value = NewsUiState.Success(articles)
         _isServingCached.value = fromCache
+        _isLimitedResult.value = isLimited
         _cachedAt.value = cachedAt
     }
 
     fun setError(message: String) {
         _isServingCached.value = false
+        _isLimitedResult.value = false
         _cachedAt.value = null
         _uiState.value = NewsUiState.Error(message)
     }
