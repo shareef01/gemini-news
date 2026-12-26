@@ -321,6 +321,7 @@ class NewsViewModel(application: Application) : AndroidViewModel(application) {
                     feature = AiFeature.FOR_YOU
                 ) {
                     withTimeout(90_000) { generativeModel.generateContent(prompt) }.text?.trim()
+                        ?.takeIf { it.isNotBlank() }
                         ?: "general"
                 }
 
@@ -490,10 +491,16 @@ class NewsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelAnalysis() {
+        val wasBuildingForYou = isAnalysingInterests.value
         forYouJob?.cancel()
         insightsManager.cancelAnalysis()
         readerManager.cancelActiveJob()
-        feedManager.cancelActiveJobs()
+        // Only For You owns the feed while it runs. Any other load is unrelated to
+        // the cancelled AI request and must be left to finish.
+        if (wasBuildingForYou) {
+            feedManager.cancelActiveJobs()
+            feedManager.setError("Personalized feed cancelled.")
+        }
         _isListening.value = false
     }
 
