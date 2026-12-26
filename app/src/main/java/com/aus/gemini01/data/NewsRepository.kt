@@ -32,27 +32,31 @@ private const val GDELT_CACHE_TTL_MS = 5 * 60 * 1000L
 private const val GDELT_MIN_REQUEST_INTERVAL_MS = 5_000L
 private const val GDELT_RATE_LIMIT_COOLDOWN_MS = 60_000L
 
-private object GdeltRequestThrottle {
+/** Spaces DOC API requests, and refuses them at once while GDELT is rate-limiting this device. */
+internal class GdeltRequestThrottle(
+    private val elapsedMs: () -> Long = SystemClock::elapsedRealtime
+) {
     private val mutex = Mutex()
-    private var lastRequestStartedAtMs = 0L
+    private var lastRequestStartedAtMs: Long? = null
     private var blockedUntilMs = 0L
+    private var rateLimitError: HttpException? = null
 
     suspend fun <T> execute(block: suspend () -> T): T {
         mutex.lock()
         try {
-            val now = SystemClock.elapsedRealtime()
-            val nextAllowedAt = maxOf(
-                lastRequestStartedAtMs + GDELT_MIN_REQUEST_INTERVAL_MS,
-                blockedUntilMs
-            )
-            val waitMs = nextAllowedAt - now
-            if (waitMs > 0) delay(waitMs)
-            lastRequestStartedAtMs = SystemClock.elapsedRealtime()
+            // Waiting out the cooldown would leave the reader on a loading screen.
+            rateLimitError?.let { if (elapsedMs() < blockedUntilMs) throw it }
+            lastRequestStartedAtMs?.let { last ->
+                val waitMs = last + GDELT_MIN_REQUEST_INTERVAL_MS - elapsedMs()
+                if (waitMs > 0) delay(waitMs)
+            }
+            lastRequestStartedAtMs = elapsedMs()
             return try {
                 block()
             } catch (error: HttpException) {
                 if (error.code() == 429) {
-                    blockedUntilMs = SystemClock.elapsedRealtime() + GDELT_RATE_LIMIT_COOLDOWN_MS
+                    rateLimitError = error
+                    blockedUntilMs = elapsedMs() + GDELT_RATE_LIMIT_COOLDOWN_MS
                 }
                 throw error
             }
@@ -62,6 +66,9 @@ private object GdeltRequestThrottle {
     }
 }
 
+/** Shared because the limit applies to the device, while workers may create their own repository. */
+private val sharedGdeltThrottle = GdeltRequestThrottle()
+
 private fun createGdeltApiService(): GdeltNewsApiService {
     val json = Json {
         ignoreUnknownKeys = true
@@ -69,10 +76,9 @@ private fun createGdeltApiService(): GdeltNewsApiService {
         isLenient = true
         explicitNulls = false
     }
+    // An overloaded DOC API often hangs instead of answering, so give up early.
     val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
         .build()
     return Retrofit.Builder()
         .baseUrl("https://api.gdeltproject.org/")
@@ -194,15 +200,22 @@ private fun createNewsApiService(
         .create(NewsApiService::class.java)
 }
 
-class NewsRepository(
+class NewsRepository internal constructor(
     private val newsDao: NewsDao,
     apiService: NewsApiService? = null,
     private val proxyUrlProvider: () -> String = { BuildConfig.NEWS_PROXY_BASE_URL },
+    gdeltApiService: GdeltNewsApiService? = null,
+    private val articleFiles: GdeltArticleFiles = GdeltArticleFiles(),
+    private val gdeltThrottle: GdeltRequestThrottle = sharedGdeltThrottle,
     private val apiKeyProvider: () -> String = { BuildConfig.NEWS_API_KEY }
 ) {
     // The default Spark path uses keyless GDELT metadata. Tests that inject the
     // NewsAPI service retain the original NewsAPI behavior.
-    private val selectedNewsProvider = if (apiService != null) "newsapi" else BuildConfig.NEWS_PROVIDER
+    private val selectedNewsProvider = when {
+        apiService != null -> "newsapi"
+        gdeltApiService != null -> "gdelt"
+        else -> BuildConfig.NEWS_PROVIDER
+    }
     private val apiService: NewsApiService by lazy {
         apiService ?: run {
             val proxyUrl = proxyUrlProvider()
@@ -210,7 +223,7 @@ class NewsRepository(
             createNewsApiService(baseUrl, useAppCheck = proxyUrl.isNotBlank())
         }
     }
-    private val gdeltApiService: GdeltNewsApiService by lazy { createGdeltApiService() }
+    private val gdeltApiService: GdeltNewsApiService by lazy { gdeltApiService ?: createGdeltApiService() }
     private val gdeltCacheMutex = Mutex()
     private val gdeltCache = mutableMapOf<String, Pair<Long, List<Article>>>()
     private val feedCacheMutex = Mutex()
@@ -234,7 +247,7 @@ class NewsRepository(
         var fromStaleCache = false
         var staleCachedAt: Long? = null
         val allArticles = try {
-            GdeltRequestThrottle.execute {
+            gdeltThrottle.execute {
                 gdeltApiService.articles(query = query, maxRecords = GDELT_RESULT_LIMIT)
                     .articles
                     .mapNotNull(GdeltArticle::toDomainArticle)
@@ -294,6 +307,30 @@ class NewsRepository(
         )
     }
 
+    /**
+     * General headlines come from GDELT's article files, because the DOC API rate-limits
+     * or times out too often to open the app on. Returns null when the files have nothing.
+     */
+    private suspend fun getHeadlinesFromFiles(page: Int, latestFileOnly: Boolean): NewsResponse? {
+        val articles = try {
+            if (latestFileOnly) articleFiles.recentArticles(fileCount = 1) else articleFiles.recentArticles()
+        } catch (_: IOException) {
+            return null
+        }
+        if (articles.isEmpty()) return null
+        return paginateGdeltArticles(articles.map { it.article }, page).response
+    }
+
+    /** Stories for a category the DOC API could not answer. Narrow categories may have few or none. */
+    private suspend fun getCategoryFromFiles(category: String): List<Article> = try {
+        articleFiles.recentArticles()
+            .filter { it.matchesCategory(category) }
+            .map { it.article }
+            .take(GDELT_PAGE_SIZE)
+    } catch (_: IOException) {
+        emptyList()
+    }
+
     suspend fun getTopHeadlines(
         category: String? = null,
         page: Int = 1,
@@ -314,7 +351,13 @@ class NewsRepository(
                 requireNewsApiKey(apiKey.orEmpty())
             }
             val response = if (isGdelt) {
-                getGdeltArticles(
+                val fromFiles = if (effectiveCategory == "general") {
+                    // The background check only needs the newest story, so it reads one file.
+                    getHeadlinesFromFiles(page, latestFileOnly = !allowOfflineFallback)
+                } else {
+                    null
+                }
+                fromFiles ?: getGdeltArticles(
                     query = gdeltTopHeadlinesQuery(effectiveCategory, countryCode),
                     page = page
                 ).response
@@ -382,7 +425,9 @@ class NewsRepository(
                         cachedAt = newsDao.getOldestCachedAt(effectiveCategory, countryCode)
                     )
                 } else {
-                    throw e
+                    val fromFiles = if (isGdeltRequest) getCategoryFromFiles(effectiveCategory) else emptyList()
+                    if (fromFiles.isEmpty()) throw e
+                    FeedResult(fromFiles, fromCache = false)
                 }
             } else {
                 throw e
