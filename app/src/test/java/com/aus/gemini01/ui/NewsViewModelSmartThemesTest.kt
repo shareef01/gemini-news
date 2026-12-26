@@ -16,14 +16,18 @@ import com.aus.gemini01.data.local.AiResultDao
 import com.aus.gemini01.data.local.AiResultEntity
 import com.aus.gemini01.data.local.AppDatabase
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
+
+private const val GROUPED_REPLY = "Economy: 0, 2\nSpace: 1"
 
 /** Returns three headlines named after the requested category. */
 private class CategoryNewsApiService : NewsApiService {
@@ -60,13 +64,15 @@ class NewsViewModelSmartThemesTest {
     private lateinit var database: AppDatabase
     private val service = CategoryNewsApiService()
 
+    @Volatile private var themesReply: suspend () -> String = { GROUPED_REPLY }
+
     /** Answers every AI request from the cache, so no test reaches Gemini. */
     private val themesDao = object : AiResultDao by FakeAiResultDao() {
         override suspend fun get(key: String) = AiResultEntity(
             cacheKey = key,
             kind = AiFeature.THEMES.id,
             articleUrl = null,
-            result = "Economy: 0, 2\nSpace: 1",
+            result = themesReply(),
             createdAt = System.currentTimeMillis()
         )
     }
@@ -130,6 +136,53 @@ class NewsViewModelSmartThemesTest {
         settle()
         assertTrue(viewModel.smartThemes.value.isEmpty())
         assertEquals("technology 0", viewModel.shownTitles().first())
+    }
+
+    @Test
+    fun `a failed grouping can be retried without another news request`() {
+        assertRetryGroupsHeadlines(failure = { error("Gemini unavailable") })
+    }
+
+    @Test
+    fun `a reply without themes can be retried`() {
+        assertRetryGroupsHeadlines(failure = { "Sorry, I cannot help with that" })
+    }
+
+    @Test
+    fun `a cancelled grouping can be retried`() {
+        assertRetryGroupsHeadlines(failure = { awaitCancellation() }) { viewModel ->
+            awaitCondition { viewModel.isAnalysingSmartThemes.value }
+            viewModel.cancelAnalysis()
+        }
+    }
+
+    @Test
+    fun `cancelling another AI request does not offer a themes retry`() {
+        val viewModel = viewModelWithFeed()
+
+        viewModel.cancelAnalysis()
+
+        assertFalse(viewModel.canRetrySmartThemes.value)
+    }
+
+    private fun assertRetryGroupsHeadlines(
+        failure: suspend () -> String,
+        afterTap: (NewsViewModel) -> Unit = {}
+    ) {
+        val viewModel = viewModelWithFeed()
+        themesReply = failure
+        viewModel.fetchNews("smart")
+        afterTap(viewModel)
+        awaitCondition { viewModel.canRetrySmartThemes.value }
+        assertEquals(listOf("general 0", "general 1", "general 2"), viewModel.shownTitles())
+        val newsRequests = service.categories.size
+
+        themesReply = { GROUPED_REPLY }
+        viewModel.retrySmartThemes()
+
+        awaitCondition { viewModel.shownTitles() == listOf("general 0", "general 2") }
+        assertFalse(viewModel.canRetrySmartThemes.value)
+        assertEquals(newsRequests, service.categories.size)
     }
 
     private fun viewModelWithFeed(): NewsViewModel = NewsViewModel(app).also { viewModel ->

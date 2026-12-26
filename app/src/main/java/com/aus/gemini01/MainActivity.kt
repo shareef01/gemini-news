@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
+        // Also picks dark or light status bar icons to match the system theme,
+        // which Gemini01Theme follows.
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         // Recreation (rotation, process restore) redelivers the launch intent; handling
