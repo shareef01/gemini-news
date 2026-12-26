@@ -84,8 +84,8 @@ Built with **100% Jetpack Compose**, **Material 3 Adaptive Design**, **Firebase 
 - **Global News Trends**: Synthesizes cross-outlet reporting into the top macro-narratives shaping the world right now.
 - **AI News Locations / Map**: Extracts geographic locations mentioned in headlines and displays an interactive list (or Google Maps view when a Maps key is configured).
 - **Conversational News Expert**: Chat directly with Gemini about breaking news, background context, or historical parallels.
-- **Personalized "For You" Feed**: Semantic recommendations derived from your on-device reading history and saved bookmarks.
-- **Weekly News Digest & Personality**: Analyzes your reading habits to deliver creative summaries and personal news archetypes.
+- **Personalized "For You" Feed**: Recommendations based on your reading history and bookmarks. Both are stored on your device; opening For You sends recent article titles from them to Gemini, which suggests topics to search for.
+- **Weekly News Digest**: When you ask for it, sends recent article titles and sources from your reading history to Gemini, which returns your main topics, key takeaways and suggestions for what to explore next.
 
 ### 🎨 Material 3 & Fluid UX
 - **Adaptive Layout**: Native `ListDetailPaneScaffold` supporting single-column phones, dual-pane foldables, and wide-screen tablets.
