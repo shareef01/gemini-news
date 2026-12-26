@@ -11,10 +11,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -574,5 +576,58 @@ class AiRepositoryTest {
         }
         assertEquals("recovered", retryResult)
         unconfinedScope.cancel()
+    }
+
+    @Test
+    fun `timeout surfaces as a classified error and is recorded once`() = runBlocking {
+        val telemetry = FakeAiTelemetry()
+        val repository = repository(telemetry = telemetry)
+
+        val cached = runCatching {
+            repository.cachedOrFetch("slow", AiFeature.THEMES) {
+                withTimeout(20) { delay(5_000) }
+                "late"
+            }
+        }.exceptionOrNull()
+        assertEquals(AiError.Timeout, (cached as AiRequestException).error)
+        assertEquals(listOf<AiError>(AiError.Timeout), telemetry.errors)
+
+        val chat = runCatching {
+            repository.recordUncachedRequest(AiFeature.CHAT) {
+                withTimeout(20) { delay(5_000) }
+                "late"
+            }
+        }.exceptionOrNull()
+        assertEquals(AiError.Timeout, (chat as AiRequestException).error)
+        assertEquals(listOf<AiError>(AiError.Timeout, AiError.Timeout), telemetry.errors)
+    }
+
+    @Test
+    fun `blank reply is a failure and is never cached`() = runBlocking {
+        val dao = FakeAiResultDao()
+        val telemetry = FakeAiTelemetry()
+
+        val error = runCatching {
+            repository(dao, telemetry).cachedOrFetch("blank", AiFeature.SUMMARY) { " \n" }
+        }.exceptionOrNull()
+
+        assertTrue(error is AiRequestException)
+        assertEquals(0, dao.size())
+        assertEquals(1, telemetry.errors.size)
+    }
+
+    @Test
+    fun `blank or future-dated cached rows are regenerated`() = runBlocking {
+        val now = fixedNow.get()
+        val rows = listOf("" to now, "from a wrong clock" to now + 60_000L)
+        rows.forEach { (text, createdAt) ->
+            val dao = FakeAiResultDao()
+            dao.insert(AiResultEntity("row", AiFeature.SUMMARY.id, null, text, createdAt))
+
+            val result = repository(dao).cachedOrFetch("row", AiFeature.SUMMARY) { "fresh" }
+
+            assertEquals("fresh", result)
+            assertEquals("fresh", dao.get("row")?.result)
+        }
     }
 }

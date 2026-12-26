@@ -37,7 +37,9 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
 
-        handleIntent(intent)
+        // Recreation (rotation, process restore) redelivers the launch intent; handling
+        // it again would reopen an article the reader already opened or closed.
+        if (savedInstanceState == null) handleIntent(intent)
         NotificationHelper.createNotificationChannel(this)
 
         lifecycleScope.launch {

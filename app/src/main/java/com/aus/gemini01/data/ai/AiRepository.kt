@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -50,13 +51,11 @@ class AiRepository(
         fetch: suspend () -> String
     ): String {
         dao.get(cacheKey)?.let { cached ->
-            val ageMs = clock() - cached.createdAt
-            val ttl = feature.cacheTtlMs
-            if (ttl <= 0L || ageMs <= ttl) {
+            if (isUsable(cached, feature)) {
                 telemetry.recordCacheHit(feature)
                 return cached.result
             }
-            // Expired — fall through to regenerate. Stale row is overwritten on insert.
+            // Expired, future-dated or blank — regenerate. The row is overwritten on insert.
         }
 
         val generationAtStart = cacheGeneration.get()
@@ -67,9 +66,7 @@ class AiRepository(
                     // Another caller may have finished and written the cache while
                     // we were waiting to enter the single-flight map — reuse it.
                     dao.get(cacheKey)?.let { cached ->
-                        val ageMs = clock() - cached.createdAt
-                        val ttl = feature.cacheTtlMs
-                        if (ttl <= 0L || ageMs <= ttl) {
+                        if (isUsable(cached, feature)) {
                             telemetry.recordCacheHit(feature)
                             return@async cached.result
                         }
@@ -80,7 +77,16 @@ class AiRepository(
                     pruneExpired()
                     telemetry.recordRequest(feature)
                     val result = try {
-                        fetch()
+                        // A blank reply (e.g. safety-blocked) is a failure: caching it
+                        // would pin a broken result for the feature's whole TTL.
+                        fetch().ifBlank {
+                            throw IllegalStateException("Blank ${feature.id} response")
+                        }
+                    } catch (e: TimeoutCancellationException) {
+                        // A CancellationException subtype, but a service failure:
+                        // callers must see an error rather than a silent cancellation.
+                        telemetry.recordError(AiError.Timeout)
+                        throw AiRequestException(AiError.Timeout, e)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -126,6 +132,13 @@ class AiRepository(
         }
     }
 
+    /** A row dated in the future (device clock was wrong) has no trustworthy age. */
+    private fun isUsable(cached: AiResultEntity, feature: AiFeature): Boolean {
+        if (cached.result.isBlank()) return false
+        val ttl = feature.cacheTtlMs
+        return ttl <= 0L || clock() - cached.createdAt in 0L..ttl
+    }
+
     /**
      * Prunes every cacheable feature with that feature's own TTL cutoff.
      * A six-hour trends miss must never delete a still-valid seven-day summary.
@@ -165,6 +178,9 @@ class AiRepository(
         telemetry.recordRequest(feature)
         return try {
             block()
+        } catch (e: TimeoutCancellationException) {
+            telemetry.recordError(AiError.Timeout)
+            throw AiRequestException(AiError.Timeout, e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

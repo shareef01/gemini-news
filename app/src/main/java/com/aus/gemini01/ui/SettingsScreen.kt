@@ -301,7 +301,23 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 4: Storage & Maintenance
+            // Section 4: AI & Privacy
+            SettingsSection(
+                title = "AI & Privacy",
+                icon = Icons.Default.Security
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(Dimens.spaceS)) {
+                    AI_PRIVACY_NOTES.forEach { note ->
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Section 5: Storage & Maintenance
             SettingsSection(
                 title = "Storage & Cache",
                 icon = Icons.Default.Storage
@@ -337,7 +353,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 5: About & Sharing
+            // Section 6: About & Sharing
             SettingsSection(
                 title = "About",
                 icon = Icons.Default.Info
@@ -388,6 +404,20 @@ fun SettingsScreen(
         }
     }
 }
+
+/** Describes what each AI prompt contains. Update it when a prompt's inputs change. */
+private val AI_PRIVACY_NOTES = listOf(
+    "Your bookmarks and reading history are stored on this device.",
+    "AI features send the text they need to Google Gemini through Firebase AI Logic.",
+    "Summaries and Reader Mode send the article text from the news feed. " +
+        "Reader Mode sends it when you open an article there.",
+    "Trends, Smart Themes and the News Map send headlines from your feed. " +
+        "The News Map also sends their descriptions.",
+    "For You sends titles from your bookmarks and reading history, then searches for news " +
+        "on the topics Gemini suggests. Reading stats send titles and sources from your history.",
+    "Chat sends your messages, recent replies and the current headlines with their descriptions.",
+    "You can clear saved AI results and your reading history below."
+)
 
 @Composable
 private fun AiDiagnosticsCard(viewModel: NewsViewModel) {
