@@ -60,6 +60,7 @@ fun NewsListContent(
     val isLoadingMore by viewModel.isLoadingMore.collectAsState()
     val smartThemes by viewModel.smartThemes.collectAsState()
     val selectedSmartTheme by viewModel.selectedSmartTheme.collectAsState()
+    val canRetrySmartThemes by viewModel.canRetrySmartThemes.collectAsState()
     val countryCode by viewModel.countryCode.collectAsState()
     val isServingCached by viewModel.isServingCached.collectAsState()
     val cachedAt by viewModel.cachedAt.collectAsState()
@@ -189,6 +190,11 @@ fun NewsListContent(
                     )
                 }
             }
+        }
+
+        val hasHeadlines = (uiState as? NewsUiState.Success)?.articles?.isNotEmpty() == true
+        if (selectedCategory == "smart" && canRetrySmartThemes && hasHeadlines) {
+            SmartThemesRetryCard(onRetry = { viewModel.retrySmartThemes() })
         }
 
         if (selectedCategory == "history") {
@@ -895,5 +901,38 @@ private fun formatCacheAge(cachedAt: Long): String {
         minutes < 60 -> "saved ${minutes}m ago"
         minutes < 24 * 60 -> "saved ${minutes / 60}h ago"
         else -> "saved ${minutes / (24 * 60)}d ago"
+    }
+}
+
+@Composable
+private fun SmartThemesRetryCard(onRetry: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Dimens.gutterDefault, vertical = Dimens.spaceXS),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Dimens.spaceL, vertical = Dimens.spaceS),
+            horizontalArrangement = Arrangement.spacedBy(Dimens.spaceM),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "These headlines aren't grouped into themes.",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FilledTonalButton(
+                onClick = onRetry,
+                shape = MaterialTheme.shapes.medium,
+                contentPadding = PaddingValues(horizontal = Dimens.spaceM, vertical = Dimens.spaceXS)
+            ) {
+                Text("Try Again", style = MaterialTheme.typography.labelMedium)
+            }
+        }
     }
 }

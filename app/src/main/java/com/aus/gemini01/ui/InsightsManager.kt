@@ -53,6 +53,10 @@ class InsightsManager(
     private val _selectedSmartTheme = MutableStateFlow<String?>(null)
     val selectedSmartTheme: StateFlow<String?> = _selectedSmartTheme.asStateFlow()
 
+    /** The last grouping failed, was cancelled or found nothing, so it can be tried again. */
+    private val _canRetrySmartThemes = MutableStateFlow(false)
+    val canRetrySmartThemes: StateFlow<Boolean> = _canRetrySmartThemes.asStateFlow()
+
     private val _isAnalysingLocations = MutableStateFlow(false)
     val isAnalysingLocations: StateFlow<Boolean> = _isAnalysingLocations.asStateFlow()
 
@@ -360,6 +364,7 @@ class InsightsManager(
 
         val generation = ++themesGeneration
         _isAnalysingSmartThemes.value = true
+        _canRetrySmartThemes.value = false
         _smartThemes.value = emptyMap()
         _selectedSmartTheme.value = null
 
@@ -401,12 +406,15 @@ class InsightsManager(
                     ),
                     feature = AiFeature.THEMES
                 ) {
-                    withTimeout(90_000) { generativeModel.generateContent(prompt) }.text
+                    val reply = withTimeout(90_000) { generativeModel.generateContent(prompt) }.text
+                    // Never cache a reply without themes: a retry would only read it back.
+                    reply?.takeIf { parseSmartThemesResponse(it, articles).themes.isNotEmpty() }
                         ?: throw IllegalStateException("Empty smart themes response")
                 }
 
                 if (generation == themesGeneration) {
                     val parseResult = parseSmartThemesResponse(text, articles)
+                    _canRetrySmartThemes.value = parseResult.themes.isEmpty()
                     _smartThemes.value = parseResult.themes
                     onThemesGenerated(parseResult.themes)
                 }
@@ -414,6 +422,7 @@ class InsightsManager(
                 throw e
             } catch (e: Exception) {
                 if (generation == themesGeneration) {
+                    _canRetrySmartThemes.value = true
                     errorEvents.emit("Could not group news themes right now.")
                 }
             } finally {
@@ -422,6 +431,10 @@ class InsightsManager(
                 }
             }
         }
+    }
+
+    fun clearSmartThemesRetry() {
+        _canRetrySmartThemes.value = false
     }
 
     fun selectSmartTheme(theme: String?) {
@@ -514,6 +527,7 @@ class InsightsManager(
         _isAnalysingInterests.value = false
         _isAnalysingStats.value = false
         _isAnalysingTrends.value = false
+        if (_isAnalysingSmartThemes.value) _canRetrySmartThemes.value = true
         _isAnalysingSmartThemes.value = false
         _isAnalysingLocations.value = false
     }

@@ -185,6 +185,7 @@ class NewsViewModel(application: Application) : AndroidViewModel(application) {
     val isAnalysingTrends: StateFlow<Boolean> = insightsManager.isAnalysingTrends
     val smartThemes: StateFlow<Map<String, List<Article>>> = insightsManager.smartThemes
     val selectedSmartTheme: StateFlow<String?> = insightsManager.selectedSmartTheme
+    val canRetrySmartThemes: StateFlow<Boolean> = insightsManager.canRetrySmartThemes
     val isAnalysingSmartThemes: StateFlow<Boolean> = insightsManager.isAnalysingSmartThemes
     val newsLocations: StateFlow<List<NewsLocation>> = insightsManager.newsLocations
     val isAnalysingLocations: StateFlow<Boolean> = insightsManager.isAnalysingLocations
@@ -456,12 +457,20 @@ class NewsViewModel(application: Application) : AndroidViewModel(application) {
             feedManager.showArticles("smart", themeArticles)
             return
         }
+        insightsManager.clearSmartThemesRetry()
         // The headlines have to arrive before there is anything to group.
         feedManager.loadSmartThemeHeadlines(countryCode.value) { headlines ->
             viewModelScope.launch {
                 if (selectedCategory.value == "smart") generateSmartThemes(headlines)
             }
         }
+    }
+
+    /** Groups the headlines already on screen again, without another news request. */
+    fun retrySmartThemes() {
+        val headlines = (uiState.value as? NewsUiState.Success)?.articles.orEmpty()
+        if (selectedCategory.value != "smart" || headlines.isEmpty()) return
+        generateSmartThemes(headlines)
     }
 
     private fun generateSmartThemes(articles: List<Article>) {
