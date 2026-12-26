@@ -2,7 +2,6 @@ package com.aus.gemini01.ui
 
 import android.content.Intent
 import android.os.Bundle
-import android.os.Looper
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModelProvider
 import androidx.room.Room
@@ -30,7 +29,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -77,8 +75,8 @@ class NewsViewModelCancellationTest {
         database = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        replaceLazy("newsRepository", NewsRepository(database.newsDao(), service, { "" }) { "test-key" })
-        replaceLazy("aiRepository", AiRepository(hangingAiDao, FakeAiTelemetry()))
+        app.replaceLazy("newsRepository", NewsRepository(database.newsDao(), service, { "" }) { "test-key" })
+        app.replaceLazy("aiRepository", AiRepository(hangingAiDao, FakeAiTelemetry()))
     }
 
     @After
@@ -133,27 +131,4 @@ class NewsViewModelCancellationTest {
 
     private fun pendingArticleUrl(activity: MainActivity): String? =
         ViewModelProvider(activity)[NewsViewModel::class.java].pendingArticleUrl.value
-
-    /** The application owns these as `by lazy` values, so tests swap the delegate. */
-    private fun replaceLazy(property: String, value: Any) {
-        GeminiNewsApplication::class.java.getDeclaredField("$property\$delegate").apply {
-            isAccessible = true
-            set(app, lazyOf(value))
-        }
-    }
-
-    private fun awaitCondition(timeoutMs: Long = 20_000, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            if (condition()) return
-            Thread.sleep(10)
-        }
-        throw AssertionError("Condition not met within ${timeoutMs}ms")
-    }
-
-    private fun settle() = repeat(20) {
-        shadowOf(Looper.getMainLooper()).idle()
-        Thread.sleep(10)
-    }
 }
