@@ -330,7 +330,7 @@ fun NewsListContent(
                                         }
                                     },
                                     actionLabel = if (selectedCategory == "smart") "Generate Themes ✨" else null,
-                                    onAction = if (selectedCategory == "smart") { { viewModel.generateSmartThemes() } } else null
+                                    onAction = if (selectedCategory == "smart") { { viewModel.fetchNews("smart") } } else null
                                 )
                             } else {
                                 NewsList(

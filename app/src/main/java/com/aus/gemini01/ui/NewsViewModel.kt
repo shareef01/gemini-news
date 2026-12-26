@@ -246,15 +246,7 @@ class NewsViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (targetCategory == "smart") {
-            feedManager.selectCategory("smart", countryCode.value)
-            if (smartThemes.value.isEmpty()) {
-                generateSmartThemes()
-            } else {
-                val theme = selectedSmartTheme.value
-                if (theme != null) {
-                    feedManager.setSuccessArticles(smartThemes.value[theme].orEmpty())
-                }
-            }
+            openSmartThemes()
             return
         }
 
@@ -458,15 +450,29 @@ class NewsViewModel(application: Application) : AndroidViewModel(application) {
         insightsManager.clearReadingStats()
     }
 
-    fun generateSmartThemes() {
-        val currentArticles = (uiState.value as? NewsUiState.Success)?.articles.orEmpty()
+    private fun openSmartThemes() {
+        val themeArticles = selectedSmartTheme.value?.let { smartThemes.value[it] }.orEmpty()
+        if (themeArticles.isNotEmpty()) {
+            feedManager.showArticles("smart", themeArticles)
+            return
+        }
+        // The headlines have to arrive before there is anything to group.
+        feedManager.loadSmartThemeHeadlines(countryCode.value) { headlines ->
+            viewModelScope.launch {
+                if (selectedCategory.value == "smart") generateSmartThemes(headlines)
+            }
+        }
+    }
+
+    private fun generateSmartThemes(articles: List<Article>) {
         insightsManager.generateSmartThemes(
-            articles = currentArticles,
+            articles = articles,
             preferredLanguage = preferredLanguage.value,
             onThemesGenerated = { themes ->
                 val firstTheme = themes.keys.firstOrNull()
                 insightsManager.selectSmartTheme(firstTheme)
-                if (firstTheme != null) {
+                // The reader may have moved to another category in the meantime.
+                if (firstTheme != null && selectedCategory.value == "smart") {
                     feedManager.setSuccessArticles(themes[firstTheme].orEmpty())
                 }
             }

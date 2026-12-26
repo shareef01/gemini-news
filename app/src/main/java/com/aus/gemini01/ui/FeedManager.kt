@@ -71,10 +71,29 @@ class FeedManager(
         }
     }
 
+    /**
+     * Opens Smart Themes on the general headlines, the news that Gemini groups.
+     * [onLoaded] runs once they have arrived.
+     */
+    fun loadSmartThemeHeadlines(countryCode: String, onLoaded: (List<Article>) -> Unit) {
+        _selectedCategory.value = "smart"
+        _searchQuery.value = ""
+        fetchNews(category = "general", countryCode = countryCode, onLoaded = onLoaded)
+    }
+
+    /** Opens [category] on articles that are already available, without a feed load. */
+    fun showArticles(category: String, articles: List<Article>) {
+        cancelActiveJobs()
+        _selectedCategory.value = category
+        _searchQuery.value = ""
+        setSuccessArticles(articles)
+    }
+
     fun fetchNews(
         category: String = _selectedCategory.value,
         countryCode: String = "us",
-        isRefresh: Boolean = false
+        isRefresh: Boolean = false,
+        onLoaded: (List<Article>) -> Unit = {}
     ) {
         val generation = ++fetchGeneration
         searchGeneration++
@@ -122,6 +141,7 @@ class FeedManager(
                 _isServingCached.value = result.fromCache
                 _cachedAt.value = result.cachedAt
                 _uiState.value = NewsUiState.Success(result.articles)
+                onLoaded(result.articles)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
