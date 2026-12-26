@@ -8,9 +8,12 @@ import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.installations.FirebaseInstallations
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -21,6 +24,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import retrofit2.HttpException
 
 // Cached articles older than this are pruned on every fresh fetch, so the cache
@@ -30,22 +35,31 @@ private const val GDELT_PAGE_SIZE = 20
 private const val GDELT_RESULT_LIMIT = 75
 private const val GDELT_CACHE_TTL_MS = 5 * 60 * 1000L
 private const val GDELT_MIN_REQUEST_INTERVAL_MS = 5_000L
-private const val GDELT_RATE_LIMIT_COOLDOWN_MS = 60_000L
+private const val GDELT_COOLDOWN_MS = 60_000L
 
-/** Spaces DOC API requests, and refuses them at once while GDELT is rate-limiting this device. */
+/** Enough for a healthy answer plus the five second spacing between requests. */
+private const val GDELT_SEARCH_HEAD_START_MS = 7_000L
+private const val MIN_HEADLINES = 2 * GDELT_PAGE_SIZE
+
+/** Spaces DOC API requests, and refuses them at once for a minute after GDELT refused or timed out. */
 internal class GdeltRequestThrottle(
     private val elapsedMs: () -> Long = SystemClock::elapsedRealtime
 ) {
     private val mutex = Mutex()
     private var lastRequestStartedAtMs: Long? = null
-    private var blockedUntilMs = 0L
-    private var rateLimitError: HttpException? = null
+    @Volatile private var cooldown: Cooldown? = null
+
+    private class Cooldown(val untilMs: Long, val cause: Exception)
+
+    fun startCooldown(cause: Exception) {
+        cooldown = Cooldown(elapsedMs() + GDELT_COOLDOWN_MS, cause)
+    }
 
     suspend fun <T> execute(block: suspend () -> T): T {
         mutex.lock()
         try {
             // Waiting out the cooldown would leave the reader on a loading screen.
-            rateLimitError?.let { if (elapsedMs() < blockedUntilMs) throw it }
+            cooldown?.let { if (elapsedMs() < it.untilMs) throw it.cause }
             lastRequestStartedAtMs?.let { last ->
                 val waitMs = last + GDELT_MIN_REQUEST_INTERVAL_MS - elapsedMs()
                 if (waitMs > 0) delay(waitMs)
@@ -54,10 +68,10 @@ internal class GdeltRequestThrottle(
             return try {
                 block()
             } catch (error: HttpException) {
-                if (error.code() == 429) {
-                    rateLimitError = error
-                    blockedUntilMs = elapsedMs() + GDELT_RATE_LIMIT_COOLDOWN_MS
-                }
+                if (error.code() == 429) startCooldown(error)
+                throw error
+            } catch (error: InterruptedIOException) {
+                startCooldown(error)
                 throw error
             }
         } finally {
@@ -137,11 +151,15 @@ internal fun shouldOfflineFallbackOnError(error: Throwable): Boolean = when (err
  * Feed payload plus its origin. `fromCache = true` means a saved result replaced
  * a live response: either Room served a feed after a network failure or GDELT
  * search served a stale in-memory result after HTTP 429.
+ *
+ * `isLimited = true` means the search API did not answer and these are only the
+ * matches from the last hours of GDELT's article files.
  */
 data class FeedResult(
     val articles: List<Article>,
     val fromCache: Boolean,
-    val cachedAt: Long? = null
+    val cachedAt: Long? = null,
+    val isLimited: Boolean = false
 )
 
 /** Search results can fall back to an expired in-memory GDELT result after HTTP 429. */
@@ -207,6 +225,7 @@ class NewsRepository internal constructor(
     gdeltApiService: GdeltNewsApiService? = null,
     private val articleFiles: GdeltArticleFiles = GdeltArticleFiles(),
     private val gdeltThrottle: GdeltRequestThrottle = sharedGdeltThrottle,
+    private val searchHeadStartMs: Long = GDELT_SEARCH_HEAD_START_MS,
     private val apiKeyProvider: () -> String = { BuildConfig.NEWS_API_KEY }
 ) {
     // The default Spark path uses keyless GDELT metadata. Tests that inject the
@@ -313,7 +332,13 @@ class NewsRepository internal constructor(
      */
     private suspend fun getHeadlinesFromFiles(page: Int, latestFileOnly: Boolean): NewsResponse? {
         val articles = try {
-            if (latestFileOnly) articleFiles.recentArticles(fileCount = 1) else articleFiles.recentArticles()
+            if (latestFileOnly) {
+                articleFiles.recentArticles(fileCount = 1)
+            } else {
+                // An hour of news is plenty by day, but can be under a page at night.
+                articleFiles.recentArticles().takeIf { it.size >= MIN_HEADLINES }
+                    ?: articleFiles.recentArticles(MAX_ARTICLE_FILES)
+            }
         } catch (_: IOException) {
             return null
         }
@@ -323,7 +348,7 @@ class NewsRepository internal constructor(
 
     /** Stories for a category the DOC API could not answer. Narrow categories may have few or none. */
     private suspend fun getCategoryFromFiles(category: String): List<Article> = try {
-        articleFiles.recentArticles()
+        articleFiles.recentArticles(MAX_ARTICLE_FILES)
             .filter { it.matchesCategory(category) }
             .map { it.article }
             .take(GDELT_PAGE_SIZE)
@@ -427,7 +452,7 @@ class NewsRepository internal constructor(
                 } else {
                     val fromFiles = if (isGdeltRequest) getCategoryFromFiles(effectiveCategory) else emptyList()
                     if (fromFiles.isEmpty()) throw e
-                    FeedResult(fromFiles, fromCache = false)
+                    FeedResult(fromFiles, fromCache = false, isLimited = true)
                 }
             } else {
                 throw e
@@ -443,28 +468,70 @@ class NewsRepository internal constructor(
         val proxyUrl = proxyUrlProvider()
         val isProxy = proxyUrl.isNotBlank()
         val isGdelt = !isProxy && selectedNewsProvider.equals("gdelt", ignoreCase = true)
-        val effectiveQuery = if (isGdelt) rawKeywords else formatMultiTopicSearchQuery(rawKeywords)
-        return searchNewsResult(effectiveQuery, page)
+        if (isGdelt) return searchGdelt(rawKeywords, page, looseFallback = true)
+        return searchNewsResult(formatMultiTopicSearchQuery(rawKeywords), page)
+    }
+
+    /**
+     * Asks the DOC API first. If it fails, or has not answered after a head start, matching
+     * stories from the article files are shown instead. When those have no match either, the
+     * API's own answer or error stands: "no results" would be wrong after an incomplete search.
+     */
+    private suspend fun searchGdelt(query: String, page: Int, looseFallback: Boolean): FeedResult = coroutineScope {
+        val search = async {
+            try {
+                val result = getGdeltArticles(
+                    query = gdeltSearchQuery(query, countryCode = "us"),
+                    page = page,
+                    allowStaleMemoryCacheOnRateLimit = true
+                )
+                Result.success(
+                    FeedResult(
+                        articles = result.response.articles,
+                        fromCache = result.fromStaleCache,
+                        cachedAt = result.cachedAt
+                    )
+                )
+            } catch (e: HttpException) {
+                Result.failure(e)
+            } catch (e: IOException) {
+                Result.failure(e)
+            } catch (e: SerializationException) {
+                // GDELT reports some failures as plain text with HTTP 200.
+                Result.failure(e)
+            }
+        }
+        val prompt = withTimeoutOrNull(searchHeadStartMs) { search.await() }
+        prompt?.getOrNull()?.let { return@coroutineScope it }
+
+        val matches = try {
+            articleFiles.recentArticles(MAX_ARTICLE_FILES, usOutletsOnly = false).search(query, looseFallback)
+        } catch (_: IOException) {
+            emptyList()
+        }
+        if (matches.isEmpty()) return@coroutineScope search.await().getOrThrow()
+
+        if (prompt == null) {
+            search.cancel()
+            gdeltThrottle.startCooldown(SocketTimeoutException("GDELT search did not answer in time"))
+        }
+        FeedResult(
+            articles = paginateGdeltArticles(matches, page).response.articles,
+            fromCache = false,
+            isLimited = true
+        )
     }
 
     suspend fun searchNewsResult(query: String, page: Int = 1): FeedResult {
         val proxyUrl = proxyUrlProvider()
         val isProxy = proxyUrl.isNotBlank()
         val isGdelt = !isProxy && selectedNewsProvider.equals("gdelt", ignoreCase = true)
-        val apiKey = if (isProxy || isGdelt) null else apiKeyProvider()
-        if (!isProxy && !isGdelt) {
+        if (isGdelt) return searchGdelt(query, page, looseFallback = false)
+        val apiKey = if (isProxy) null else apiKeyProvider()
+        if (!isProxy) {
             requireNewsApiKey(apiKey.orEmpty())
         }
-        var gdeltResult: GdeltArticlesResult? = null
-        val response = if (isGdelt) {
-            getGdeltArticles(
-                query = gdeltSearchQuery(query, countryCode = "us"),
-                page = page,
-                allowStaleMemoryCacheOnRateLimit = true
-            ).also { gdeltResult = it }.response
-        } else {
-            apiService.searchNews(query = query, page = page, apiKey = apiKey)
-        }
+        val response = apiService.searchNews(query = query, page = page, apiKey = apiKey)
         if (response.status == "error") {
             throw NewsProviderException(response.message ?: "News API error: ${response.code}")
         }
@@ -474,11 +541,7 @@ class NewsRepository internal constructor(
             it.url.isNotBlank() &&
             it.url != "https://removed.com"
         }.distinctBy { it.url }
-        return FeedResult(
-            articles = articles,
-            fromCache = gdeltResult?.fromStaleCache == true,
-            cachedAt = gdeltResult?.cachedAt
-        )
+        return FeedResult(articles, fromCache = false)
     }
 
     // Local Bookmark Methods
