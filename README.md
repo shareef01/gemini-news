@@ -39,36 +39,36 @@ Built with **100% Jetpack Compose**, **Material 3 Adaptive Design**, **Firebase 
   <table>
     <tr>
       <td align="center" width="33%">
-        <img src="docs/screenshots/01_home_feed.png" alt="Home Feed" /><br />
+        <img src="docs/screenshots/01_home_feed.png" alt="Home feed with top stories, categories and story actions" /><br />
         <b>📰 Top Stories & Categories</b><br />
-        <i>Modern card feeds with quick reader & summary actions</i>
+        <i>Live headlines with one-tap stories and summaries</i>
       </td>
       <td align="center" width="33%">
-        <img src="docs/screenshots/02_ai_summary.png" alt="AI Summary" /><br />
-        <b>✨ Gemini Insights</b><br />
-        <i>Structured takeaways, sentiment pills & key entities</i>
+        <img src="docs/screenshots/02_search.png" alt="Search results for space telescope" /><br />
+        <b>🔎 Search</b><br />
+        <i>Find coverage by typing or by voice</i>
       </td>
       <td align="center" width="33%">
-        <img src="docs/screenshots/03_reader_mode.png" alt="Reader Mode" /><br />
-        <b>📖 AI Reader View</b><br />
-        <i>Distraction-free Markdown reader with Text-to-Speech</i>
+        <img src="docs/screenshots/03_bookmarks.png" alt="Bookmarked stories" /><br />
+        <b>🔖 Bookmarks</b><br />
+        <i>Saved stories, stored on your device</i>
       </td>
     </tr>
     <tr>
       <td align="center" width="33%">
-        <img src="docs/screenshots/05_trending_topics.png" alt="Global Trends" /><br />
-        <b>🔥 Global News Trends</b><br />
-        <i>Macro-narrative synthesis across global events</i>
-      </td>
-      <td align="center" width="33%">
-        <img src="docs/screenshots/04_ai_chat.png" alt="News Expert Chat" /><br />
+        <img src="docs/screenshots/04_news_expert.png" alt="News Expert chat with suggested questions" /><br />
         <b>💬 News Expert Chat</b><br />
-        <i>Conversational AI briefed on today's headlines</i>
+        <i>Ask Gemini about today's headlines</i>
       </td>
       <td align="center" width="33%">
-        <img src="docs/screenshots/06_settings.png" alt="Settings" /><br />
-        <b>⚙️ Settings & Privacy</b><br />
-        <i>US headlines, AI language, and quota management</i>
+        <img src="docs/screenshots/05_settings.png" alt="Settings for language, AI model and notifications" /><br />
+        <b>⚙️ Settings</b><br />
+        <i>AI language, diagnostics and notifications</i>
+      </td>
+      <td align="center" width="33%">
+        <img src="docs/screenshots/06_ai_privacy.png" alt="Settings section that explains what is sent to Gemini" /><br />
+        <b>🔒 AI & Privacy</b><br />
+        <i>What each AI feature sends to Gemini</i>
       </td>
     </tr>
   </table>
