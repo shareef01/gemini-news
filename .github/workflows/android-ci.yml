@@ -112,3 +112,34 @@ jobs:
             exit 1
           fi
           echo "OK: no FirebaseAppCheckDebugRegistrar in release APK"
+
+  # GitHub cannot read Gradle build files on its own, so without this job Dependabot
+  # knows none of the app's libraries and never alerts on them. It runs on main only,
+  # because it needs contents: write and main is merged code.
+  dependency-graph:
+    name: Submit Android dependency graph
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Submit dependency graph
+        uses: gradle/actions/dependency-submission@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        env:
+          # What ships in the app counts as "runtime", tests and build tools as "development".
+          DEPENDENCY_GRAPH_RUNTIME_INCLUDE_CONFIGURATIONS: releaseRuntimeClasspath
+        with:
+          validate-wrappers: true
